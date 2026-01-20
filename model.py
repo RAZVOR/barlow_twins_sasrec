@@ -193,6 +193,8 @@ class SASRec(SASRecBackBone):
             self.ssl_config = config["ssl"]
             if "barlow_twins" in self.ssl_config:
                 self.projector = Projector(self.ssl_config["barlow_twins"], config["hidden_units"])
+            if "simsiam" in self.ssl_config:
+                self.predictor = Projector(self.ssl_config["simsiam"], config["hidden_units"])
         
         self.item_poularity_buckets = item_poularity_buckets
         self.item_bucket_grad_norms = {}
@@ -213,9 +215,16 @@ class SASRec(SASRecBackBone):
             
             elif "duorec" in self.ssl_config:
                 su_emb = self.log2feats(log_seqs)
-                #loss_ssl += self.info_nce_loss(aug_emb, emb, self.ssl_config.duorec.temp)
                 loss_ssl += 1/self.ssl_config["lmd"] * self.ssl_config.duorec.lmd_sem * self.info_nce_loss(su_emb, emb, self.ssl_config.duorec.temp)
-                #print(loss_ssl.item(), loss.item())
+            
+            elif "simsiam" in self.ssl_config:
+                su_emb = self.log2feats(log_seqs)
+                loss_ssl += self.simsiam_loss(su_emb, emb, 1)
+            
+            elif "vicreg" in self.ssl_config:
+                su_emb = self.log2feats(log_seqs)
+                loss_ssl += self.vicreg_loss(su_emb, emb,  self.ssl_config["vicreg"]["lmd_var"], 
+                                             self.ssl_config["vicreg"]["lmd_cov"], self.ssl_config["vicreg"]["lmd_inv"])
 
             loss += self.ssl_config["lmd"] * loss_ssl
 
@@ -392,6 +401,68 @@ class SASRec(SASRecBackBone):
         off_diag = off_diagonal(C).pow_(2).sum() / feature_dim #* (feature_dim-1)
         
         return (on_diag + lmd_sem * off_diag)
+    
+    def simsiam_loss(self, aug_emb, seq_emb, lmd_sim):
+        seq_emb = seq_emb[:,-1,:]
+        aug_emb = aug_emb[:,-1,:]
+
+        # L2 normalize
+        #seq_emb = nn.functional.normalize(seq_emb, dim=1, p=2)
+        #aug_emb = nn.functional.normalize(aug_emb, dim=1, p=2)
+
+        # Project both embeddings
+        #z_i = self.projector(seq_emb)
+        #z_j = self.projector(aug_emb)
+        z_i = seq_emb
+        z_j = aug_emb
+        
+        # Apply predictor to one branch and stop gradient on the other
+        p_i = self.predictor(z_i)  # Predictor applied to z_i
+        
+        # L2 normalize
+        z_j = nn.functional.normalize(z_j, dim=1, p=2)
+        p_i = nn.functional.normalize(p_i, dim=1, p=2)
+        
+        # Negative cosine similarity with stop-gradient on z_j
+        D = -(p_i * z_j.detach()).sum(dim=1).mean()
+    
+        return D * lmd_sim
+    
+    def vicreg_loss(self, aug_emb, seq_emb, lmd_var, lmd_cov, lmd_inv, gamma=1.0):
+        seq_emb = seq_emb[:,-1,:]
+        aug_emb = aug_emb[:,-1,:]
+
+        # L2 normalize
+        seq_emb = nn.functional.normalize(seq_emb, dim=1, p=2)
+        aug_emb = nn.functional.normalize(aug_emb, dim=1, p=2)
+
+        # Project embeddings
+        #z_i = self.projector(seq_emb)
+        #z_j = self.projector(aug_emb)
+        z_i = seq_emb
+        z_j = aug_emb
+        batch_size = z_i.shape[0]
+        feature_dim = z_i.shape[1]
+        
+        # Invariance loss (MSE between projections)
+        invariance_loss = nn.functional.mse_loss(z_i, z_j)
+        
+        # Variance loss (hinge loss to maintain standard deviation above gamma)
+        std_z_i = torch.sqrt(z_i.var(dim=0) + 1e-04)
+        std_z_j = torch.sqrt(z_j.var(dim=0) + 1e-04)
+        variance_loss = torch.mean(torch.relu(gamma - std_z_i)) + torch.mean(torch.relu(gamma - std_z_j))
+        
+        # Covariance loss (off-diagonal covariance terms should be zero)
+        def covariance_loss(z):
+            z = z - z.mean(dim=0)
+            cov = (z.T @ z) / (batch_size - 1)
+            return off_diagonal(cov).pow_(2).sum() / feature_dim
+        
+        covariance_loss = covariance_loss(z_i) + covariance_loss(z_j)
+        
+        # Combine all losses with their respective weights
+        return lmd_inv * invariance_loss + lmd_var * variance_loss + lmd_cov * covariance_loss
+
     
     def mask_correlated_samples(self, batch_size):
         N = 2 * batch_size

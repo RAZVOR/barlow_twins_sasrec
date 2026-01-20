@@ -12,3 +12,4 @@ clearml-agent
 scipy==1.15.2
 scikit-learn
 umap-learn
+ipython

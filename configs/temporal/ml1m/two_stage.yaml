@@ -1,0 +1,38 @@
+cuda_visible_devices: 0
+
+data_path: 'None'
+splitting: 'temporal'
+project_name: 'BTSasRec'
+task_name: 'ML1M. Google'
+
+dataloader:
+  batch_size: 256
+  n_neg_samples: 0
+  augmentations:
+    ssl:
+      p: 0.2
+
+model: 'SASRec'
+model_params:
+  fwd_type: 'ce'
+  sampling: 'no_sampling'
+
+  ssl:
+    lmd: 0.2
+    barlow_twins:
+      proj_layers: NULL
+      proj_dim: 64
+      lmd_sem: 0.05
+
+  maxlen: 200
+  hidden_units: 64
+  num_blocks: 2
+  num_heads: 1
+  dropout_rate: 0.1
+
+trainer_params:
+  num_epochs: 50
+  patience: 10
+  skip_epochs: 1
+  learning_rate: 0.001
+  seed: 37

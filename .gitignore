@@ -8,3 +8,4 @@ src
 notebooks/src
 __pycache__
 analysis
+tmp

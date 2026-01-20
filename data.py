@@ -261,6 +261,121 @@ class SemanticAugmenter(BaseAugmenter):
         pos_aug[-n_user_items:] = user_items[-n_user_items-1:-1]
 
         return pos_aug
+    
+
+class ItemAugmenter(BaseAugmenter):
+    def __init__(self, aug_parameters, maxlen, pad_token, random_state):
+        super().__init__(aug_parameters)
+        self.params = aug_parameters
+        self.crop_ratio = self.params.get("crop_ratio", [0.1, 0.5])
+        self.mask_ratio = self.params.get("mask_ratio", [0.1, 0.5])
+        self.reorder_ratio = self.params.get("reorder_ratio", [0.1, 0.5])
+        self.maxlen = maxlen
+        self.pad_token = pad_token
+        self.random_state = random_state
+
+    def fit(self, data):
+        self.orig_sequences = data
+
+    def _item_crop(self, sequence, seq_len):
+        crop_ratio = np.random.uniform(*self.crop_ratio)
+        crop_len = max(1, int(seq_len * crop_ratio))
+        start_pos = self.random_state.randint(0, seq_len - crop_len + 1)
+        new_seq = np.full(self.maxlen, self.pad_token, dtype=np.int32)
+        if start_pos > 0:
+            new_seq[-crop_len:] = sequence[-(start_pos + crop_len):-start_pos]
+        else:
+            new_seq[-crop_len:] = sequence[-(crop_len):]
+        return new_seq
+
+    def _item_mask(self, sequence, seq_len):
+        mask_value = self.pad_token
+        mask_ratio = np.random.uniform(*self.mask_ratio)
+        num_mask = max(1, int(seq_len * mask_ratio))
+        augmented = sequence.copy()
+        mask_indices = self.random_state.choice(seq_len, size=num_mask, replace=False)
+        augmented[-mask_indices] = mask_value
+        return augmented
+
+    def _item_reorder(self, sequence, seq_len):
+        reorder_ratio = np.random.uniform(*self.reorder_ratio)
+        reorder_len = max(2, int(seq_len * reorder_ratio))
+        start_pos = self.random_state.randint(0, seq_len - reorder_len + 1)
+        augmented = sequence.copy()
+        subsequence = augmented[-(start_pos + reorder_len):-start_pos]
+        self.random_state.shuffle(subsequence)
+        augmented[-(start_pos + reorder_len):-start_pos] = subsequence
+        return augmented
+    
+    def get_augmentation(self, idx):
+        _sequence = np.array(self.orig_sequences[idx][1])
+        seq_len = len(_sequence)
+        seq_len = min(seq_len - 1, self.maxlen)
+        sequence = np.full(self.maxlen, self.pad_token, dtype=np.int32)
+        sequence[-seq_len:] = _sequence[-seq_len-1:-1]
+
+        augmentation_probs = [1/3, 1/3, 1/3]    
+        aug_type = self.random_state.choice(['crop', 'mask', 'reorder'], p=augmentation_probs)
+        if aug_type == 'crop':
+            res = self._item_crop(sequence, seq_len)
+        elif aug_type == 'mask':
+            res = self._item_mask(sequence, seq_len)
+        else:
+            res = self._item_reorder(sequence, seq_len)
+        return res
+
+
+class GoogleAugmenter(BaseAugmenter):
+    def __init__(self, aug_parameters, maxlen, pad_token, random_state):
+        super().__init__(aug_parameters)
+        self.params = aug_parameters
+        self.p = self.params.get("p", 0.2)
+        self.maxlen = maxlen
+        self.pad_token = pad_token
+        self.random_state = random_state
+
+    def fit(self, data):
+        self.orig_sequences = data
+
+    def _random_masking(self, sequence, seq_len):
+        augmented = sequence.copy()
+        for i in range(self.maxlen - seq_len, self.maxlen):
+            if self.random_state.rand() < self.p:
+                augmented[i] = self.pad_token
+        return augmented
+
+    def _segment_masking(self, sequence, seq_len):
+        augmented = sequence.copy()
+        segment_len = max(1, int(self.p * seq_len))
+        start_pos = self.random_state.randint(0, max(1, seq_len - segment_len + 1))
+        for i in range(start_pos, start_pos + segment_len):
+            augmented[self.maxlen - seq_len + i] = self.pad_token
+        return augmented
+
+    def _permutation(self, sequence, seq_len):
+        augmented = sequence.copy()
+        subsequence = augmented[-seq_len:].copy()
+        self.random_state.shuffle(subsequence)
+        augmented[-seq_len:] = subsequence
+        return augmented
+    
+    def get_augmentation(self, idx):
+        _sequence = np.array(self.orig_sequences[idx][1])
+        seq_len = len(_sequence)
+        seq_len = min(seq_len - 1, self.maxlen)
+        sequence = np.full(self.maxlen, self.pad_token, dtype=np.int32)
+        sequence[-seq_len:] = _sequence[-seq_len-1:-1]
+
+        augmentation_probs = [1/3, 1/3, 1/3]
+        aug_type = self.random_state.choice(['random_mask', 'segment_mask', 'permutation'], p=augmentation_probs)
+        if aug_type == 'random_mask':
+            res = self._random_masking(sequence, seq_len)
+        elif aug_type == 'segment_mask':
+            res = self._segment_masking(sequence, seq_len)
+        else:
+            res = self._permutation(sequence, seq_len)
+        return res
+
 
 class CoocAugmenter(BaseAugmenter):
     def __init__(self, aug_parameters):
@@ -298,6 +413,23 @@ class SequentialDataset(Dataset):
                 random_state=self.random_state
             )
             self.augmenter.fit(self.valid_users)
+        elif self.augmentations_config is not None and "itemwise" in self.augmentations_config:
+            self.augmenter = ItemAugmenter(
+                self.augmentations_config['itemwise'], 
+                maxlen=maxlen, 
+                pad_token=pad_token,
+                random_state=self.random_state
+            )
+            self.augmenter.fit(self.valid_users)
+        elif self.augmentations_config is not None and "ssl" in self.augmentations_config:
+            self.augmenter = GoogleAugmenter(
+                self.augmentations_config['ssl'], 
+                maxlen=maxlen, 
+                pad_token=pad_token,
+                random_state=self.random_state
+            )
+            self.augmenter.fit(self.valid_users)
+        
 
         self.itemnum = itemnum
         self.maxlen = maxlen
@@ -356,6 +488,10 @@ class SequentialDataset(Dataset):
         return pos_aug"""
 
         if self.augmentations_config is not None and "target_semantic" in self.augmentations_config:
+            return self.augmenter.get_augmentation(idx)
+        if self.augmentations_config is not None and "itemwise" in self.augmentations_config:
+            return self.augmenter.get_augmentation(idx)
+        if self.augmentations_config is not None and "ssl" in self.augmentations_config:
             return self.augmenter.get_augmentation(idx)
         else:
             return np.full(self.maxlen, self.pad_token, dtype=np.int32)

@@ -24,7 +24,7 @@ model_params:
   dropout_rate: 0.6
   
   ssl:
-    lmd: 0.25 #1.0
+    lmd: 0.25
     barlow_twins:
       proj_layers: NULL #NULL
       proj_dim: 64 #1024 #2048
